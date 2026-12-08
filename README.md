@@ -1,5 +1,12 @@
 # Melodious Web Gateway — container distribution
 
+[![Build](https://github.com/DonPablo1010/melodious-web-gateway/actions/workflows/build.yml/badge.svg)](https://github.com/DonPablo1010/melodious-web-gateway/actions/workflows/build.yml)
+[![Release](https://img.shields.io/github/v/release/DonPablo1010/melodious-web-gateway)](https://github.com/DonPablo1010/melodious-web-gateway/releases/latest)
+[![Docker](https://img.shields.io/badge/GHCR-Container-blue?logo=docker)](https://github.com/DonPablo1010/melodious-web-gateway/pkgs/container/melodious-web-gateway)
+![AMD64](https://img.shields.io/badge/arch-amd64-blue)
+![ARM64](https://img.shields.io/badge/arch-arm64-blue)
+
+
 A community-maintained deployment companion for [Melodious](https://github.com/schlambos/harmony-hub-control). The optional browser gateway was originally contributed by [DonPablo1010](https://github.com/DonPablo1010) in [PR #320](https://github.com/schlambos/harmony-hub-control/pull/320), with subsequent contributions from upstream maintainers and contributors.
 
 The source of truth is upstream, not this repository. This repository contains deployment instructions, Compose examples and image build automation; it does not maintain a parallel application codebase.
@@ -12,7 +19,12 @@ Run the original Melodious browser remote on a separate Docker host. Multiple br
 
 Requires an already configured Melodious Harmony Hub and Docker with Compose v2. The Docker host must reach TCP ports 8080 and 8088 on the hub. The gateway listens on 8090.
 
-1. Clone this deployment repository after it is published.
+1. Clone this deployment repository:
+
+   ```bash
+   git clone https://github.com/DonPablo1010/melodious-web-gateway.git
+   cd melodious-web-gateway
+   ```
 2. Copy `.env.example` to `.env` and enter your actual hub IP:
    ```sh
    cp .env.example .env
@@ -39,12 +51,12 @@ See [Deployment guide](docs/DEPLOYMENT.md) for reverse proxy setup, iPhone Home 
 
 [Container package](https://github.com/users/DonPablo1010/packages/container/package/melodious-web-gateway)
 
-The example initially references the existing evaluation tag `0.1.0-test.2`. New tags are available only after successful publication. Target platforms: linux/amd64 and linux/arm64. Emulated tests are not equivalent to native ARM hardware validation.
+The deployment example uses `latest`, which points to the latest stable release. The first stable release is `0.1.0`. For reproducible deployments, pin an explicit version tag. Target platforms: linux/amd64 and linux/arm64. Emulated tests are not equivalent to native ARM hardware validation.
 
 | Tag | Policy |
 |---|---|
 | `0.1.0-test.2` | Existing evaluation image; unchanged |
-| `1.0.0`, later versions | Explicitly approved stable distribution release; never deliberately overwritten |
+| `0.1.0`, later versions | Explicitly approved stable distribution release; never deliberately overwritten |
 | `latest` | Latest manually released stable version |
 | `edge` | Most recent tested upstream/base combination published by the workflow |
 | `sha-…-base-…-run-…` | Unique traceable build identifier |
