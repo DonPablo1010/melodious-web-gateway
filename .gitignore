@@ -1,0 +1,6 @@
+.env
+secrets/
+reports/
+upstream/
+*.tar
+__pycache__/
