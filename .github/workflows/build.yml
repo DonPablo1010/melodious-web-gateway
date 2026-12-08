@@ -1,0 +1,147 @@
+name: Gateway build and dependency watch
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'Upstream main or a full 40-character commit SHA'
+        default: main
+        type: string
+      channel:
+        description: 'Verification or publication channel'
+        type: choice
+        options: [verify, edge, stable]
+        default: verify
+      version:
+        description: 'Unique stable version (e.g. 1.0.0); required for stable'
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: gateway-build
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SOURCE_URL: https://github.com/schlambos/harmony-hub-control
+      IMAGE: ghcr.io/donpablo1010/melodious-web-gateway
+      CHANNEL: ${{ inputs.channel || (vars.PUBLISH_ENABLED == 'true' && vars.AUTO_EDGE == 'true' && 'edge') || 'verify' }}
+      VERSION: ${{ inputs.version || '' }}
+      SOURCE_REF: ${{ inputs.source_ref || 'main' }}
+      PUBLISH_ENABLED: ${{ vars.PUBLISH_ENABLED }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Resolve upstream and base image
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_REF" == main || "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]
+          git clone --no-tags "$SOURCE_URL.git" upstream
+          if [[ "$SOURCE_REF" != main ]]; then
+            git -C upstream merge-base --is-ancestor "$SOURCE_REF" origin/main
+            git -C upstream checkout --detach "$SOURCE_REF"
+          fi
+          sha=$(git -C upstream rev-parse HEAD)
+          base=$(docker buildx imagetools inspect python:3.15-slim | awk '/^Digest:/ && !d {print $2; d=1}')
+          [[ "$base" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p reports
+          printf 'source=%s\nbase=%s\n' "$sha" "$base" | tee reports/build-inputs.txt
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "base=python:3.15-slim@$base" >> "$GITHUB_OUTPUT"
+          sha256sum upstream/web-gateway/requirements*.txt >> reports/build-inputs.txt
+          if [[ "$CHANNEL" == stable ]]; then
+            [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          fi
+          if [[ "$CHANNEL" != verify ]]; then
+            [[ "$PUBLISH_ENABLED" == true ]] || { echo 'Publishing disabled: set PUBLISH_ENABLED=true'; exit 1; }
+          fi
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: Upstream test suite
+        env:
+          PYTHON_IMAGE: ${{ steps.source.outputs.base }}
+        run: sh upstream/web-gateway/scripts/test-in-docker.sh
+      - name: Check PyPI versions
+        run: |
+          python3 scripts/check-pip.py upstream/web-gateway/requirements.txt upstream/web-gateway/requirements-test.txt | tee reports/pip-outdated.json
+      - name: Build and smoke test both architectures
+        env:
+          SHA: ${{ steps.source.outputs.sha }}
+          BASE: ${{ steps.source.outputs.base }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            docker buildx build --platform "linux/$arch" --load --pull --no-cache \
+              -f upstream/web-gateway/Dockerfile \
+              --build-arg "PYTHON_IMAGE=$BASE" --build-arg "SOURCE_URL=$SOURCE_URL" \
+              --label "io.melodious.base=$BASE" --build-arg "VCS_REF=$SHA" --build-arg "IMAGE_VERSION=${VERSION:-sha-$SHA}" \
+              -t "gateway-check:$arch" upstream
+            scripts/smoke.sh "gateway-check:$arch" "linux/$arch"
+            docker run --rm --platform "linux/$arch" --entrypoint dpkg-query "gateway-check:$arch" -W > "reports/dpkg-$arch.txt"
+            docker run --rm --platform "linux/$arch" --entrypoint python "gateway-check:$arch" -m pip freeze > "reports/pip-$arch.txt"
+            docker run --rm --platform "linux/$arch" --user 0 --entrypoint sh "gateway-check:$arch" -ec 'apt-get update >&2; apt list --upgradable' > "reports/apt-updates-$arch.txt"
+          done
+      - name: Build summary
+        if: always()
+        run: |
+          for report in reports/*; do
+            [[ -f "$report" ]] || continue
+            printf '\n### %s\n\n```text\n' "$(basename "$report")" >> "$GITHUB_STEP_SUMMARY"
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+            printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: dependency-and-build-report
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Publish tested images
+        if: success() && vars.PUBLISH_ENABLED == 'true' && (inputs.channel == 'edge' || inputs.channel == 'stable' || (github.event_name == 'schedule' && vars.AUTO_EDGE == 'true'))
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ steps.source.outputs.sha }}
+          BASE: ${{ steps.source.outputs.base }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if [[ "$CHANNEL" == edge ]] && docker pull --platform linux/amd64 "$IMAGE:edge"; then
+            old=$(docker image inspect "$IMAGE:edge" --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "io.melodious.base"}}')
+            if [[ "$old" == "$SHA $BASE" ]]; then
+              echo "Edge already matches upstream and base digest"; exit 0
+            fi
+          fi
+          unique="sha-${SHA:0:12}-base-${BASE##*sha256:}"
+          unique="${unique:0:48}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if [[ "$CHANNEL" == stable ]]; then
+            # Never reuse a stable tag. A failed lookup other than a missing
+            # manifest is a hard error, not permission to overwrite.
+            if out=$(docker manifest inspect "$IMAGE:$VERSION" 2>&1); then
+              echo "Stable tag already exists"; exit 1
+            elif ! grep -Eqi 'manifest unknown|no such manifest' <<< "$out"; then
+              echo "$out"; exit 1
+            fi
+          fi
+          for arch in amd64 arm64; do
+            docker tag "gateway-check:$arch" "$IMAGE:$unique-$arch"
+            docker push "$IMAGE:$unique-$arch"
+          done
+          docker buildx imagetools create -t "$IMAGE:$unique" "$IMAGE:$unique-amd64" "$IMAGE:$unique-arm64"
+          if [[ "$CHANNEL" == stable ]]; then
+            docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "$IMAGE:$unique"
+          else
+            docker buildx imagetools create -t "$IMAGE:edge" "$IMAGE:$unique"
+          fi
+          docker buildx imagetools inspect "$IMAGE:$unique"
+          docker logout ghcr.io
