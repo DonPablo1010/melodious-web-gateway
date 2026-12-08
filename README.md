@@ -53,4 +53,10 @@ Distribution versions describe container releases, not the Melodious firmware ve
 
 ## Credits and licensing
 
-Original gateway contribution by DonPablo1010; Melodious by its upstream authors and contributors. This is an independently maintained container distribution, not an official upstream release. The source and bundled assets retain their original terms. Images include the upstream and gateway notices; see upstream [LICENSE](https://github.com/schlambos/harmony-hub-control/blob/main/LICENSE) and [PROVENANCE.md](https://github.com/schlambos/harmony-hub-control/blob/main/web-gateway/PROVENANCE.md). Those files identify unresolved provenance points; attribution alone does not establish permission.
+The original Web Gateway was contributed by [DonPablo1010](https://github.com/DonPablo1010) to the [Melodious project](https://github.com/schlambos/harmony-hub-control).
+
+This repository provides an independently maintained Docker distribution of the Melodious Web Gateway, including automated builds, versioned container images and deployment documentation.
+
+Thanks to schlambos and all upstream contributors for their work on Melodious.
+
+The original license and attribution notices are retained. See the upstream [LICENSE](https://github.com/schlambos/harmony-hub-control/blob/main/LICENSE) and [PROVENANCE.md](https://github.com/schlambos/harmony-hub-control/blob/main/web-gateway/PROVENANCE.md).
