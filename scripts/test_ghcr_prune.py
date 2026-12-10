@@ -67,6 +67,18 @@ class PlanTest(unittest.TestCase):
         ])
         self.assertEqual(orphans, [])
 
+    def test_young_children_of_a_tagged_index_show_the_tag(self):
+        keep, orphans, _ = run([
+            (d(1), index(d(2), attest=[(d(3), d(2))]), ['0.1.0-test.2'], OLD),
+            (d(2), image(), [], NEW), (d(3), image(), [], NEW),
+            (d(10), index(d(11)), [], NEW), (d(11), image(), [], NEW),
+        ])
+        self.assertEqual(orphans, [])
+        self.assertEqual(keep[d(2)], 'platform linux/amd64 of 0.1.0-test.2')
+        self.assertIn('of 0.1.0-test.2', keep[d(3)])
+        self.assertEqual(keep[d(10)], 'younger than 7 days')
+        self.assertIn('(younger than 7 days)', keep[d(11)])
+
     def test_referrers_follow_their_subject(self):
         keep, orphans, _ = run([
             (d(1), index(d(2)), ['1.0.0'], OLD), (d(2), image(), [], OLD),
