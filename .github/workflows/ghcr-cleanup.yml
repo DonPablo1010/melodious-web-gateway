@@ -1,0 +1,60 @@
+name: GHCR manifest cleanup
+# Deletes only orphaned manifests: untagged, older than the minimum age and not
+# reachable from any tag (index children, attestations and referrers count as
+# reachable). See docs/MAINTENANCE.md. Dry run unless deletion is enabled.
+on:
+  schedule:
+    - cron: '41 5 * * 0'
+  workflow_dispatch:
+    inputs:
+      delete:
+        description: 'Delete the orphans found (unchecked: dry run, report only)'
+        type: boolean
+        default: false
+      min_age_days:
+        description: 'Never delete versions younger than this many days'
+        type: number
+        default: 7
+      max_delete:
+        description: 'Abort without deleting if more orphans than this are found'
+        type: number
+        default: 25
+permissions: {}
+concurrency:
+  group: ghcr-cleanup
+  cancel-in-progress: false
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Test the reachability plan
+        run: python3 -m unittest discover -s scripts -v
+      - name: Find and remove orphaned manifests
+        env:
+          GH_TOKEN: ${{ secrets.GHCR_CLEANUP_TOKEN || secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          PACKAGE: melodious-web-gateway
+          DELETE: ${{ (github.event_name == 'workflow_dispatch' && inputs.delete) || (github.event_name == 'schedule' && vars.GHCR_CLEANUP == 'true') }}
+          MIN_AGE_DAYS: ${{ inputs.min_age_days || 7 }}
+          MAX_DELETE: ${{ inputs.max_delete || 25 }}
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          args=(--owner "$OWNER" --package "$PACKAGE" --min-age-days "$MIN_AGE_DAYS"
+                --max-delete "$MAX_DELETE" --report reports/ghcr-cleanup.json)
+          if [[ "$DELETE" == true ]]; then args+=(--delete); fi
+          python3 scripts/ghcr-prune.py "${args[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ghcr-cleanup-report
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 30
