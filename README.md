@@ -60,7 +60,7 @@ Stable images follow the upstream Melodious releases: an image built from upstre
 | `2.6` | Newest stable release of upstream 2.6.x |
 | `latest` | Newest stable release |
 | `edge` | Most recent tested build of upstream `main`, i.e. the next Melodious release in development; may need a hub running that pre-release |
-| `0.1.0`, `0.1.0-test.1`, `0.1.0-test.2` | Earlier releases built from upstream `main` between Melodious 2.5 and 2.6; unchanged |
+| `0.1.0`, `0.1.0-test.1`, `0.1.0-test.2` | Earlier releases built from upstream `main` between Melodious 2.5 and 2.6 (the gateway is not part of any 2.5.x release); `0.1.0` was tested with a hub running Melodious 2.5; unchanged |
 | `sha-…-base-…-run-…` | Unique traceable build identifier |
 
 Every tag points to one multi-platform OCI index. It lists the linux/amd64 and linux/arm64 images and, for each, an attestation manifest with SLSA provenance and an SPDX SBOM. Images published before this was added (`0.1.0`, `latest` at `0.1.0`, and earlier edge builds) have no attestations; `0.1.0-test.1` and `0.1.0-test.2` carry minimal provenance only. GHCR shows those platform and attestation manifests as separate *untagged* versions: they belong to the tagged image and must not be deleted individually. Inspect them with `docker buildx imagetools inspect ghcr.io/donpablo1010/melodious-web-gateway:<tag>` (add `--format '{{json .Provenance}}'` or `'{{json .SBOM}}'`).
