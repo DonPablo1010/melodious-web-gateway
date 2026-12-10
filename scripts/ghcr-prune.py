@@ -186,30 +186,38 @@ def plan(versions, get_manifest, now, min_age):
         if subject:
             referrers.setdefault(subject, []).append(d)
 
-    keep, warnings, queue = {}, [], []
-    for d, v in by_digest.items():
-        if tags_of(v):
-            keep[d] = 'tagged ' + ', '.join(sorted(tags_of(v)))
-        elif now - parse_time(v['created_at']) < min_age:
-            keep[d] = f'younger than {min_age.days} days'
-        else:
-            continue
-        queue.append(d)
+    keep, origin, warnings = {}, {}, []
 
-    while queue:
-        d = queue.pop()
-        origin = keep[d].removeprefix('tagged ')
-        m = manifests.get(d)
-        if m is None:
-            continue
-        edges = [(c['digest'], f'{describe_child(c)} of {origin}') for c in m.get('manifests') or []]
-        edges += [(r, f'referrer of {origin}') for r in referrers.get(d, [])]
-        for child, reason in edges:
-            if child not in by_digest:
-                warnings.append(f'{d} references {child}, which is not a package version')
-            elif child not in keep:
-                keep[child] = reason
-                queue.append(child)
+    def reach(roots):
+        queue = list(roots)
+        while queue:
+            d = queue.pop()
+            m = manifests.get(d)
+            if m is None:
+                continue
+            edges = [(c['digest'], f'{describe_child(c)} of {origin[d]}') for c in m.get('manifests') or []]
+            edges += [(r, f'referrer of {origin[d]}') for r in referrers.get(d, [])]
+            for child, reason in edges:
+                if child not in by_digest:
+                    warnings.append(f'{d} references {child}, which is not a package version')
+                elif child not in keep:
+                    keep[child], origin[child] = reason, origin[d]
+                    queue.append(child)
+
+    # Tags first, so a manifest that a tag reaches is always reported with
+    # that tag, even when it is also young.
+    tagged = [d for d, v in by_digest.items() if tags_of(v)]
+    for d in tagged:
+        origin[d] = ', '.join(sorted(tags_of(by_digest[d])))
+        keep[d] = f'tagged {origin[d]}'
+    reach(tagged)
+    # Then young untagged versions, indexes first, so their children name them.
+    young = [d for d, v in by_digest.items() if now - parse_time(v['created_at']) < min_age]
+    for d in sorted(young, key=lambda d: 'manifests' not in manifests[d]):
+        if d not in keep:
+            origin[d] = f'untagged {d[:19]} (younger than {min_age.days} days)'
+            keep[d] = f'younger than {min_age.days} days'
+            reach([d])
 
     orphans = [v for d, v in by_digest.items() if d not in keep]
     return keep, orphans, manifests, warnings
