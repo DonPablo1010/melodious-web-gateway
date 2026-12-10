@@ -34,6 +34,7 @@ jobs:
       sha: ${{ steps.source.outputs.sha }}
       published: ${{ steps.publish.outputs.published }}
       digest: ${{ steps.publish.outputs.digest }}
+      previous_revision: ${{ steps.publish.outputs.previous_revision }}
     env:
       SOURCE_URL: https://github.com/schlambos/harmony-hub-control
       IMAGE: ghcr.io/donpablo1010/melodious-web-gateway
@@ -121,10 +122,10 @@ jobs:
           trap 'docker logout ghcr.io' EXIT
           scripts/publish-image.sh
   follow-up:
-    # Release candidate issue after edge, GitHub release after stable. Runs no
+    # Edge notification after a new edge, GitHub release after stable. Runs no
     # upstream code: it only reads upstream history and the registry.
     needs: build
-    if: needs.build.result == 'success' && needs.build.outputs.channel != 'verify'
+    if: needs.build.result == 'success' && needs.build.outputs.published == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -136,8 +137,8 @@ jobs:
       IMAGE: ghcr.io/donpablo1010/melodious-web-gateway
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       CHANNEL: ${{ needs.build.outputs.channel }}
-      PUBLISHED: ${{ needs.build.outputs.published }}
       DIGEST: ${{ needs.build.outputs.digest }}
+      PREVIOUS: ${{ needs.build.outputs.previous_revision }}
       VERSION: ${{ inputs.version || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -149,10 +150,11 @@ jobs:
           git clone --no-tags "$SOURCE_URL.git" upstream
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: GitHub release for the stable version
-        if: env.CHANNEL == 'stable' && env.PUBLISHED == 'true'
+        if: env.CHANNEL == 'stable'
         run: python3 scripts/release-followup.py release --version "$VERSION" --digest "$DIGEST"
-      - name: Release candidate issue
-        run: python3 scripts/release-followup.py candidate
+      - name: Edge notification
+        if: env.CHANNEL == 'edge'
+        run: python3 scripts/release-followup.py edge --previous "$PREVIOUS" --digest "$DIGEST"
       - name: Log out
         if: always()
         run: docker logout ghcr.io

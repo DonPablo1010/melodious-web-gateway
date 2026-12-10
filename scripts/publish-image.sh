@@ -52,6 +52,8 @@ if [[ "$CHANNEL" == edge ]]; then
       echo "published=false" >> "${GITHUB_OUTPUT:-/dev/null}"
       exit 0
     fi
+    # Upstream revision edge had before; the follow-up job reports what changed.
+    echo "previous_revision=${old%% *}" >> "${GITHUB_OUTPUT:-/dev/null}"
   elif ! grep -Eqi 'not found|manifest unknown' "$work/edge.err"; then
     cat "$work/edge.err"; exit 1
   fi
