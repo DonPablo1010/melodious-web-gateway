@@ -1,34 +1,43 @@
 #!/usr/bin/env python3
-"""Follow-up after a publication: edge notification and GitHub release.
+"""Follow-up after a build: notifications and the GitHub release.
+
+Notifications are comments on one open issue, "Gateway updates" (label
+gateway-updates), created and assigned to the repository owner on first use.
+Each comment notifies the issue's subscribers.
 
   release-followup.py edge --previous <upstream sha or ''> --digest sha256:...
-      After a new edge image: if the upstream commits since the previous edge
-      change the image (the paths the upstream Dockerfile copies), comment on
-      the open "Edge updates" issue, which notifies its subscribers. The issue
-      is created, assigned to the repository owner, if there is none. Edge
-      updates without such commits (base image only, or upstream commits
-      outside the image) stay silent.
+      After a new edge image: comment if the upstream commits since the
+      previous edge change the image (the paths the upstream Dockerfile
+      copies). Base-image-only updates and upstream changes outside the image
+      stay silent.
 
-  release-followup.py release --version X.Y.Z --digest sha256:...
-      After a stable publication: create the GitHub release vX.Y.Z with the
-      image digest, upstream revision and the image-relevant upstream commits
-      since the previous release. An existing release of that name is left
-      untouched.
+  release-followup.py upstream-release
+      Comment once for each upstream release tag vX.Y.Z that contains the
+      gateway and is newer than every stable image released so far, with the
+      command to release it.
+
+  release-followup.py release --version X.Y.Z-rN --digest sha256:... --tags "..."
+      After a stable publication: create the GitHub release vX.Y.Z-rN with the
+      upstream version, image digest and tags, and the image-relevant upstream
+      commits since the previous release. An existing release of that name is
+      left untouched.
 
 Needs IMAGE, SOURCE_URL, GITHUB_REPOSITORY, an upstream clone with full
-history (UPSTREAM, default ./upstream), `gh` and `docker buildx`. With
---dry-run nothing is written to GitHub; the planned writes are printed.
+history and tags (UPSTREAM, default ./upstream), `gh` and `docker buildx`.
+With --dry-run nothing is written to GitHub; the planned writes are printed.
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
 
-LABEL = 'edge-updates'
-MARKER = '<!-- edge-updates:v1 -->'
+LABEL = 'gateway-updates'
+MARKER = '<!-- gateway-updates:v1 -->'
+RELEASE_MARKER = '<!-- upstream-release:{} -->'
 # What the upstream Dockerfile copies into the image (Dockerfile.dockerignore).
 IMAGE_PATHS = [
     'web-gateway/Dockerfile', 'web-gateway/Dockerfile.dockerignore', 'web-gateway/melodious_gateway',
@@ -140,6 +149,39 @@ def short_image():
 
 # --- Commands -------------------------------------------------------------
 
+def stable_tags():
+    """The stable-tags.py module next to this script."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stable-tags.py')
+    spec = importlib.util.spec_from_file_location('stable_tags', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def updates_issue(create):
+    """Number of the open "Gateway updates" issue; create it if asked."""
+    issues = gh('GET', f'repos/{REPO}/issues?labels={LABEL}&state=open&per_page=100')
+    issues = [i for i in issues if 'pull_request' not in i and MARKER in (i.get('body') or '')]
+    if issues:
+        return min(i['number'] for i in issues)
+    if not create:
+        return None
+    if not exists(f'repos/{REPO}/labels/{LABEL}'):
+        gh('POST', f'repos/{REPO}/labels', {'name': LABEL, 'color': '1d76db',
+                                            'description': 'New upstream releases and edge images'}, write=True)
+    body = (f'{MARKER}\nThe build workflow comments here when upstream tags a new Melodious release that '
+            'contains the web gateway, and when a new `edge` image contains upstream changes to the gateway. '
+            'Subscribe to this issue to be notified; keep it open.')
+    created = gh('POST', f'repos/{REPO}/issues', {
+        'title': 'Gateway updates', 'body': body, 'labels': [LABEL],
+        'assignees': [os.environ.get('GITHUB_REPOSITORY_OWNER', REPO.split('/')[0])]}, write=True)
+    return created.get('number', '<new>')
+
+
+def comment(body):
+    gh('POST', f'repos/{REPO}/issues/{updates_issue(create=True)}/comments', {'body': body}, write=True)
+
+
 def edge(args):
     current = image_info('edge')
     if not current or current['digest'] != args.digest or not known(current['revision']):
@@ -157,37 +199,61 @@ def edge(args):
                  f'{commit_list(changes)}\n\n{compare_link(args.previous, new)}')
     else:
         intro = 'The previous edge revision is unknown or not an ancestor of this one; see the upstream history.'
-
-    latest = image_info('latest')
-    version = 'X.Y.Z'
-    m = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', (latest or {}).get('version', ''))
-    if m:
-        version = f'{m[1]}.{m[2]}.{int(m[3]) + 1}'
-    comment = f"""New `edge`: upstream [`{new[:12]}`]({SOURCE_URL}/commit/{new}), index `{args.digest}`.
+    comment(f"""New `edge`: upstream [`{new[:12]}`]({SOURCE_URL}/commit/{new}), index `{args.digest}`.
 
 {intro}
 
-Test with `GATEWAY_IMAGE=ghcr.io/{short_image()}@{args.digest}`. To release exactly this upstream revision as stable:
-```sh
-gh workflow run build.yml -R {REPO} -f channel=stable -f version={version} -f source_ref={new}
-```
-[Build run]({RUN_URL})"""
+`edge` follows upstream `main`, i.e. the next Melodious release in development; it may need a hub running that
+pre-release. Test with `GATEWAY_IMAGE=ghcr.io/{short_image()}@{args.digest}`. Stable images are built only from
+upstream release tags; you will get a separate comment here when upstream tags one.
 
-    issues = gh('GET', f'repos/{REPO}/issues?labels={LABEL}&state=open&per_page=100')
-    issues = [i for i in issues if 'pull_request' not in i and MARKER in (i.get('body') or '')]
-    if issues:
-        number = min(i['number'] for i in issues)
-    else:
-        if not exists(f'repos/{REPO}/labels/{LABEL}'):
-            gh('POST', f'repos/{REPO}/labels', {'name': LABEL, 'color': '1d76db',
-                                                'description': 'Notifications about new edge images'}, write=True)
-        body = (f'{MARKER}\nThe build workflow comments here whenever a new `edge` image contains upstream changes '
-                'to the gateway image. Subscribe to this issue to be notified; keep it open.')
-        created = gh('POST', f'repos/{REPO}/issues', {
-            'title': 'Edge updates', 'body': body, 'labels': [LABEL],
-            'assignees': [os.environ.get('GITHUB_REPOSITORY_OWNER', REPO.split('/')[0])]}, write=True)
-        number = created.get('number', '<new>')
-    gh('POST', f'repos/{REPO}/issues/{number}/comments', {'body': comment}, write=True)
+[Build run]({RUN_URL})""")
+
+
+def upstream_release(_args):
+    st = stable_tags()
+    released = {tuple(map(int, v.split('.'))) for v in
+                {'{}.{}.{}'.format(*r[:3]) for r in st.revisions(st.registry_tags())}}
+    newest = max(released, default=None)
+    tags = run(['git', '-C', UPSTREAM, 'tag', '--list', 'v*']).stdout.split()
+    pending = []
+    for tag in tags:
+        m = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)', tag)
+        if not m:
+            continue
+        key = tuple(map(int, m.groups()))
+        if key in released or (newest and key < newest):
+            continue
+        if run(['git', '-C', UPSTREAM, 'cat-file', '-e', f'{tag}:web-gateway/Dockerfile'], check=False).returncode:
+            continue  # this release has no web gateway
+        pending.append((key, tag))
+    if not pending:
+        print('No unreleased upstream release with a web gateway.')
+        return
+    number = updates_issue(create=False)
+    seen = ''
+    if number:
+        page = 1
+        while True:
+            batch = gh('GET', f'repos/{REPO}/issues/{number}/comments?per_page=100&page={page}')
+            seen += ''.join(c.get('body') or '' for c in batch)
+            if len(batch) < 100:
+                break
+            page += 1
+    for _, tag in sorted(pending):
+        if RELEASE_MARKER.format(tag) in seen:
+            print(f'{tag} already announced.')
+            continue
+        sha = run(['git', '-C', UPSTREAM, 'rev-parse', f'{tag}^{{commit}}']).stdout.strip()
+        version = tag[1:]
+        comment(f"""{RELEASE_MARKER.format(tag)}
+Upstream released [Melodious {version}]({SOURCE_URL}/releases/tag/{tag}) (commit [`{sha[:12]}`]({SOURCE_URL}/commit/{sha})), which contains the web gateway.
+
+Release the matching gateway image `{version}-r1` (also `{version}`, and `latest` if it is the newest release):
+```sh
+gh workflow run build.yml -R {REPO} -f channel=stable -f source_ref={tag}
+```
+Check the upstream release notes for configuration changes before releasing, and test on hardware running Melodious {version}.""")
 
 
 def release(args):
@@ -198,6 +264,7 @@ def release(args):
     current = image_info(args.version)
     if not current or current['digest'] != args.digest:
         sys.exit(f'{IMAGE}:{args.version} does not point to {args.digest}')
+    upstream_version = args.version.rsplit('-r', 1)[0]
     previous = None
     for r in gh('GET', f'repos/{REPO}/releases?per_page=100'):
         if not r['draft'] and not r['prerelease'] and r['tag_name'] != tag:
@@ -212,15 +279,17 @@ def release(args):
     else:
         changes = 'No previous release image to compare with.'
     img = f'ghcr.io/{short_image()}'
-    body = f"""Container image `{img}:{args.version}` (also `latest`), linux/amd64 and linux/arm64.
+    tags = [t for t in args.tags.split() if not t.startswith('sha-')]  # without the build tag
+    body = f"""Web gateway container image for [Melodious {upstream_version}]({SOURCE_URL}/releases/tag/v{upstream_version}), linux/amd64 and linux/arm64.
 
 | | |
 |---|---|
+| Tags | {', '.join(f'`{t}`' for t in tags)} |
 | Index digest | `{args.digest}` |
-| Upstream revision | [`{new}`]({SOURCE_URL}/commit/{new}) |
+| Upstream | `v{upstream_version}`, commit [`{new}`]({SOURCE_URL}/commit/{new}) |
 | Base image | `{current['base']}` |
 
-Pin it with `GATEWAY_IMAGE={img}@{args.digest}`. Each platform has SLSA provenance and an SPDX SBOM:
+Pin it with `GATEWAY_IMAGE={img}:{args.version}` or `GATEWAY_IMAGE={img}@{args.digest}`. Each platform has SLSA provenance and an SPDX SBOM:
 ```sh
 docker buildx imagetools inspect {img}:{args.version} --format '{{{{json .Provenance}}}}'
 docker buildx imagetools inspect {img}:{args.version} --format '{{{{json .SBOM}}}}'
@@ -231,8 +300,8 @@ docker buildx imagetools inspect {img}:{args.version} --format '{{{{json .SBOM}}
 Built by [this workflow run]({RUN_URL}).
 """
     gh('POST', f'repos/{REPO}/releases', {'tag_name': tag, 'target_commitish': os.environ.get('GITHUB_SHA', 'main'),
-                                          'name': f'Melodious Web Gateway {tag}', 'body': body,
-                                          'make_latest': 'true'}, write=True)
+                                          'name': f'Melodious Web Gateway {args.version}', 'body': body,
+                                          'make_latest': 'true' if 'latest' in tags else 'false'}, write=True)
 
 
 def main():
@@ -243,19 +312,21 @@ def main():
     e = sub.add_parser('edge')
     e.add_argument('--previous', default='')
     e.add_argument('--digest', required=True)
+    sub.add_parser('upstream-release')
     r = sub.add_parser('release')
     r.add_argument('--version', required=True)
     r.add_argument('--digest', required=True)
+    r.add_argument('--tags', required=True)
     args = ap.parse_args()
     DRY_RUN = args.dry_run
     for name, value in (('IMAGE', IMAGE), ('SOURCE_URL', SOURCE_URL), ('GITHUB_REPOSITORY', REPO)):
         if not value:
             sys.exit(f'{name} is not set')
-    if not re.fullmatch(r'sha256:[0-9a-f]{64}', args.digest):
+    if args.command != 'upstream-release' and not re.fullmatch(r'sha256:[0-9a-f]{64}', args.digest):
         sys.exit('--digest must be sha256:<64 hex>')
-    if args.command == 'release' and not re.fullmatch(r'\d+\.\d+\.\d+', args.version):
-        sys.exit('--version must be X.Y.Z')
-    {'edge': edge, 'release': release}[args.command](args)
+    if args.command == 'release' and not re.fullmatch(r'\d+\.\d+\.\d+-r\d+', args.version):
+        sys.exit('--version must be X.Y.Z-rN')
+    {'edge': edge, 'upstream-release': upstream_release, 'release': release}[args.command](args)
 
 
 if __name__ == '__main__':

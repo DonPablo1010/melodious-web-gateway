@@ -8,7 +8,7 @@
 #                                       SBOM, pushed by digest only (no tag);
 #                                       reuses the cache of the test builds
 #
-# Needs SOURCE_URL, SHA, BASE and IMAGE; VERSION is optional.
+# Needs SOURCE_URL, SHA, BASE and IMAGE; VERSION and UPSTREAM_VERSION are optional.
 set -euo pipefail
 : "${SOURCE_URL:?}" "${SHA:?}" "${BASE:?}" "${IMAGE:?}"
 common=(
@@ -19,6 +19,10 @@ common=(
   --build-arg "IMAGE_VERSION=${VERSION:-sha-$SHA}"
   --label "io.melodious.base=$BASE"
 )
+# Stable builds from an upstream release tag record that upstream version.
+if [[ -n "${UPSTREAM_VERSION:-}" ]]; then
+  common+=(--label "io.melodious.upstream-version=$UPSTREAM_VERSION")
+fi
 case ${1:-} in
   test)
     docker buildx build "${common[@]}" --platform "linux/$2" --pull --no-cache \
