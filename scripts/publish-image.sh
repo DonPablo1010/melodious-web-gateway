@@ -8,7 +8,9 @@
 # 3. Check the pushed index: both platforms, one attestation manifest with
 #    provenance and SBOM per platform, and per platform the same filesystem
 #    layers, labels and runtime config as the tested gateway-check:<arch>.
-# 4. Only then tag it: the unique build tag plus edge, or version plus latest.
+# 4. Only then tag it: the unique build tag plus edge, or the stable version
+#    X.Y.Z-rN plus the floating tags it is the highest for (X.Y.Z, X.Y,
+#    latest; see scripts/stable-tags.py).
 #
 # Nothing else is tagged: platform and attestation manifests are reachable only
 # through the index and appear as untagged versions in GHCR. They are part of
@@ -58,7 +60,8 @@ if [[ "$CHANNEL" == edge ]]; then
     cat "$work/edge.err"; exit 1
   fi
 else
-  : "${VERSION:?}"
+  [[ "${VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$ ]] || fail "Stable needs VERSION=X.Y.Z-rN, got '${VERSION:-}'"
+  [[ "${VERSION%-r*}" == "${UPSTREAM_VERSION:-}" ]] || fail "VERSION $VERSION does not match upstream ${UPSTREAM_VERSION:-}"
   stable_tag_absent
 fi
 
@@ -97,7 +100,8 @@ done
 tags=("$IMAGE:$unique")
 if [[ "$CHANNEL" == stable ]]; then
   stable_tag_absent
-  tags+=("$IMAGE:$VERSION" "$IMAGE:latest")
+  tags+=("$IMAGE:$VERSION")
+  for t in $(python3 "$here/stable-tags.py" floating "$VERSION"); do tags+=("$IMAGE:$t"); done
 else
   tags+=("$IMAGE:edge")
 fi
@@ -110,7 +114,9 @@ for t in "${tags[@]}"; do
 done
 
 docker buildx imagetools inspect "$ref"
-printf 'published=true\ndigest=%s\n' "$digest" >> "${GITHUB_OUTPUT:-/dev/null}"
+short_tags=()
+for t in "${tags[@]}"; do short_tags+=("${t##*:}"); done
+printf 'published=true\ndigest=%s\ntags=%s\n' "$digest" "${short_tags[*]}" >> "${GITHUB_OUTPUT:-/dev/null}"
 # shellcheck disable=SC2016 # backticks are Markdown
 {
   printf '\n### Published\n\n- Index: `%s`\n- Platforms: %s, each with provenance and SBOM\n' "$digest" "$platforms"

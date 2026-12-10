@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: 'Upstream main or a full 40-character commit SHA'
+        description: 'Upstream main, a full 40-character commit SHA on main, or an upstream release tag vX.Y.Z (required for stable)'
         default: main
         type: string
       channel:
@@ -13,10 +13,6 @@ on:
         type: choice
         options: [verify, edge, stable]
         default: verify
-      version:
-        description: 'Unique stable version (e.g. 1.0.0); required for stable'
-        type: string
-        default: ''
 permissions:
   contents: read
 concurrency:
@@ -34,12 +30,13 @@ jobs:
       sha: ${{ steps.source.outputs.sha }}
       published: ${{ steps.publish.outputs.published }}
       digest: ${{ steps.publish.outputs.digest }}
+      tags: ${{ steps.publish.outputs.tags }}
+      version: ${{ steps.source.outputs.version }}
       previous_revision: ${{ steps.publish.outputs.previous_revision }}
     env:
       SOURCE_URL: https://github.com/schlambos/harmony-hub-control
       IMAGE: ghcr.io/donpablo1010/melodious-web-gateway
       CHANNEL: ${{ inputs.channel || (vars.PUBLISH_ENABLED == 'true' && vars.AUTO_EDGE == 'true' && 'edge') || 'verify' }}
-      VERSION: ${{ inputs.version || '' }}
       SOURCE_REF: ${{ inputs.source_ref || 'main' }}
       PUBLISH_ENABLED: ${{ vars.PUBLISH_ENABLED }}
     steps:
@@ -49,25 +46,40 @@ jobs:
       - name: Resolve upstream and base image
         id: source
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          [[ "$SOURCE_REF" == main || "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SOURCE_REF" == main || "$SOURCE_REF" =~ ^[0-9a-f]{40}$ || "$SOURCE_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+            { echo "::error::source_ref must be main, a 40-character commit SHA or an upstream release tag vX.Y.Z"; exit 1; }
           git clone --no-tags "$SOURCE_URL.git" upstream
-          if [[ "$SOURCE_REF" != main ]]; then
+          upstream_version=''
+          if [[ "$SOURCE_REF" == v* ]]; then
+            # Release tags may sit on a release branch, so they need not be on main.
+            git -C upstream fetch --no-tags origin "refs/tags/$SOURCE_REF:refs/tags/$SOURCE_REF"
+            git -C upstream checkout --detach "refs/tags/$SOURCE_REF"
+            upstream_version=${SOURCE_REF#v}
+          elif [[ "$SOURCE_REF" != main ]]; then
             git -C upstream merge-base --is-ancestor "$SOURCE_REF" origin/main
             git -C upstream checkout --detach "$SOURCE_REF"
           fi
+          version=''
+          if [[ "$CHANNEL" == stable ]]; then
+            [[ -n "$upstream_version" ]] ||
+              { echo "::error::Stable releases are built from an upstream release tag: set source_ref to vX.Y.Z"; exit 1; }
+            version=$(python3 scripts/stable-tags.py next "$upstream_version")
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$ ]]
+          fi
+          { echo "VERSION=$version"; echo "UPSTREAM_VERSION=$upstream_version"; } >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           sha=$(git -C upstream rev-parse HEAD)
           base=$(docker buildx imagetools inspect python:3.15-slim | awk '/^Digest:/ && !d {print $2; d=1}')
           [[ "$base" =~ ^sha256:[0-9a-f]{64}$ ]]
           mkdir -p reports
-          printf 'source=%s\nbase=%s\n' "$sha" "$base" | tee reports/build-inputs.txt
+          printf 'source_ref=%s\nsource=%s\nbase=%s\nversion=%s\n' "$SOURCE_REF" "$sha" "$base" "${version:-none}" | tee reports/build-inputs.txt
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "base=python:3.15-slim@$base" >> "$GITHUB_OUTPUT"
           sha256sum upstream/web-gateway/requirements*.txt >> reports/build-inputs.txt
-          if [[ "$CHANNEL" == stable ]]; then
-            [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          fi
           if [[ "$CHANNEL" != verify ]]; then
             [[ "$PUBLISH_ENABLED" == true ]] || { echo 'Publishing disabled: set PUBLISH_ENABLED=true'; exit 1; }
           fi
@@ -122,10 +134,10 @@ jobs:
           trap 'docker logout ghcr.io' EXIT
           scripts/publish-image.sh
   follow-up:
-    # Edge notification after a new edge, GitHub release after stable. Runs no
-    # upstream code: it only reads upstream history and the registry.
+    # Notifications and the GitHub release. Runs no upstream code: it only reads
+    # upstream history and the registry.
     needs: build
-    if: needs.build.result == 'success' && needs.build.outputs.published == 'true'
+    if: needs.build.result == 'success' && needs.build.outputs.channel != 'verify'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -137,9 +149,11 @@ jobs:
       IMAGE: ghcr.io/donpablo1010/melodious-web-gateway
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       CHANNEL: ${{ needs.build.outputs.channel }}
+      PUBLISHED: ${{ needs.build.outputs.published }}
       DIGEST: ${{ needs.build.outputs.digest }}
+      TAGS: ${{ needs.build.outputs.tags }}
       PREVIOUS: ${{ needs.build.outputs.previous_revision }}
-      VERSION: ${{ inputs.version || '' }}
+      VERSION: ${{ needs.build.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -147,14 +161,16 @@ jobs:
       - name: Upstream history and registry login
         run: |
           set -euo pipefail
-          git clone --no-tags "$SOURCE_URL.git" upstream
+          git clone "$SOURCE_URL.git" upstream
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: GitHub release for the stable version
-        if: env.CHANNEL == 'stable'
-        run: python3 scripts/release-followup.py release --version "$VERSION" --digest "$DIGEST"
+        if: env.CHANNEL == 'stable' && env.PUBLISHED == 'true'
+        run: python3 scripts/release-followup.py release --version "$VERSION" --digest "$DIGEST" --tags "$TAGS"
       - name: Edge notification
-        if: env.CHANNEL == 'edge'
+        if: env.CHANNEL == 'edge' && env.PUBLISHED == 'true'
         run: python3 scripts/release-followup.py edge --previous "$PREVIOUS" --digest "$DIGEST"
+      - name: New upstream release notification
+        run: python3 scripts/release-followup.py upstream-release
       - name: Log out
         if: always()
         run: docker logout ghcr.io
