@@ -61,6 +61,8 @@ The deployment example uses `latest`, which points to the latest stable release.
 | `edge` | Most recent tested upstream/base combination published by the workflow |
 | `sha-…-base-…-run-…` | Unique traceable build identifier |
 
+Every tag points to one multi-platform OCI index. It lists the linux/amd64 and linux/arm64 images and, for each, an attestation manifest with SLSA provenance and an SPDX SBOM. Images published before this was added (`0.1.0`, `latest` at `0.1.0`, and earlier edge builds) have no attestations; `0.1.0-test.1` and `0.1.0-test.2` carry minimal provenance only. GHCR shows those platform and attestation manifests as separate *untagged* versions: they belong to the tagged image and must not be deleted individually. Inspect them with `docker buildx imagetools inspect ghcr.io/donpablo1010/melodious-web-gateway:<tag>` (add `--format '{{json .Provenance}}'` or `'{{json .SBOM}}'`).
+
 Distribution versions describe container releases, not the Melodious firmware version. See [Maintenance](docs/MAINTENANCE.md).
 
 ## Credits and licensing

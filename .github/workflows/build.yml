@@ -81,11 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           for arch in amd64 arm64; do
-            docker buildx build --platform "linux/$arch" --load --pull --no-cache \
-              -f upstream/web-gateway/Dockerfile \
-              --build-arg "PYTHON_IMAGE=$BASE" --build-arg "SOURCE_URL=$SOURCE_URL" \
-              --label "io.melodious.base=$BASE" --build-arg "VCS_REF=$SHA" --build-arg "IMAGE_VERSION=${VERSION:-sha-$SHA}" \
-              -t "gateway-check:$arch" upstream
+            scripts/build-image.sh test "$arch"
             scripts/smoke.sh "gateway-check:$arch" "linux/$arch"
             docker run --rm --platform "linux/$arch" --entrypoint dpkg-query "gateway-check:$arch" -W > "reports/dpkg-$arch.txt"
             docker run --rm --platform "linux/$arch" --entrypoint python "gateway-check:$arch" -m pip freeze > "reports/pip-$arch.txt"
@@ -116,32 +112,5 @@ jobs:
         run: |
           set -euo pipefail
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          if [[ "$CHANNEL" == edge ]] && docker pull --platform linux/amd64 "$IMAGE:edge"; then
-            old=$(docker image inspect "$IMAGE:edge" --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "io.melodious.base"}}')
-            if [[ "$old" == "$SHA $BASE" ]]; then
-              echo "Edge already matches upstream and base digest"; exit 0
-            fi
-          fi
-          unique="sha-${SHA:0:12}-base-${BASE##*sha256:}"
-          unique="${unique:0:48}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          if [[ "$CHANNEL" == stable ]]; then
-            # Never reuse a stable tag. A failed lookup other than a missing
-            # manifest is a hard error, not permission to overwrite.
-            if out=$(docker manifest inspect "$IMAGE:$VERSION" 2>&1); then
-              echo "Stable tag already exists"; exit 1
-            elif ! grep -Eqi 'manifest unknown|no such manifest' <<< "$out"; then
-              echo "$out"; exit 1
-            fi
-          fi
-          for arch in amd64 arm64; do
-            docker tag "gateway-check:$arch" "$IMAGE:$unique-$arch"
-            docker push "$IMAGE:$unique-$arch"
-          done
-          docker buildx imagetools create -t "$IMAGE:$unique" "$IMAGE:$unique-amd64" "$IMAGE:$unique-arm64"
-          if [[ "$CHANNEL" == stable ]]; then
-            docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "$IMAGE:$unique"
-          else
-            docker buildx imagetools create -t "$IMAGE:edge" "$IMAGE:$unique"
-          fi
-          docker buildx imagetools inspect "$IMAGE:$unique"
-          docker logout ghcr.io
+          trap 'docker logout ghcr.io' EXIT
+          scripts/publish-image.sh
