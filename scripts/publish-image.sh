@@ -49,8 +49,11 @@ if [[ "$CHANNEL" == edge ]]; then
       jq -r '[.config.Labels["org.opencontainers.image.revision"], .config.Labels["io.melodious.base"]] | join(" ")')
     if [[ "$old" == "$SHA $BASE" ]]; then
       echo "Edge already matches upstream and base digest; nothing published."
+      echo "published=false" >> "${GITHUB_OUTPUT:-/dev/null}"
       exit 0
     fi
+    # Upstream revision edge had before; the follow-up job reports what changed.
+    echo "previous_revision=${old%% *}" >> "${GITHUB_OUTPUT:-/dev/null}"
   elif ! grep -Eqi 'not found|manifest unknown' "$work/edge.err"; then
     cat "$work/edge.err"; exit 1
   fi
@@ -107,6 +110,7 @@ for t in "${tags[@]}"; do
 done
 
 docker buildx imagetools inspect "$ref"
+printf 'published=true\ndigest=%s\n' "$digest" >> "${GITHUB_OUTPUT:-/dev/null}"
 # shellcheck disable=SC2016 # backticks are Markdown
 {
   printf '\n### Published\n\n- Index: `%s`\n- Platforms: %s, each with provenance and SBOM\n' "$digest" "$platforms"

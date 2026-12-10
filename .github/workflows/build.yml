@@ -29,6 +29,12 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      channel: ${{ env.CHANNEL }}
+      sha: ${{ steps.source.outputs.sha }}
+      published: ${{ steps.publish.outputs.published }}
+      digest: ${{ steps.publish.outputs.digest }}
+      previous_revision: ${{ steps.publish.outputs.previous_revision }}
     env:
       SOURCE_URL: https://github.com/schlambos/harmony-hub-control
       IMAGE: ghcr.io/donpablo1010/melodious-web-gateway
@@ -104,6 +110,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
       - name: Publish tested images
+        id: publish
         if: success() && vars.PUBLISH_ENABLED == 'true' && (inputs.channel == 'edge' || inputs.channel == 'stable' || (github.event_name == 'schedule' && vars.AUTO_EDGE == 'true'))
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -114,3 +121,40 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
           scripts/publish-image.sh
+  follow-up:
+    # Edge notification after a new edge, GitHub release after stable. Runs no
+    # upstream code: it only reads upstream history and the registry.
+    needs: build
+    if: needs.build.result == 'success' && needs.build.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+      packages: read
+    env:
+      SOURCE_URL: https://github.com/schlambos/harmony-hub-control
+      IMAGE: ghcr.io/donpablo1010/melodious-web-gateway
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      CHANNEL: ${{ needs.build.outputs.channel }}
+      DIGEST: ${{ needs.build.outputs.digest }}
+      PREVIOUS: ${{ needs.build.outputs.previous_revision }}
+      VERSION: ${{ inputs.version || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Upstream history and registry login
+        run: |
+          set -euo pipefail
+          git clone --no-tags "$SOURCE_URL.git" upstream
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: GitHub release for the stable version
+        if: env.CHANNEL == 'stable'
+        run: python3 scripts/release-followup.py release --version "$VERSION" --digest "$DIGEST"
+      - name: Edge notification
+        if: env.CHANNEL == 'edge'
+        run: python3 scripts/release-followup.py edge --previous "$PREVIOUS" --digest "$DIGEST"
+      - name: Log out
+        if: always()
+        run: docker logout ghcr.io
