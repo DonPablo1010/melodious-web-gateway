@@ -33,10 +33,3 @@ OCI labels record source URL, revision, image version and base image digest. Uni
 
 ## Limitations
 No automatic upstream PR creation or APT/PyPI pin modification is performed. The watcher reports package candidates daily, and the actual stable builds remain pinned. APT security fixes require a refreshed base or a reviewed upstream Dockerfile change; they are not guaranteed to arrive immediately. The two architecture smoke tests do not replace the full browser suite or native ARM tests. Review upstream's license and provenance notices; preserve all included notices.
-
-## Optional upstream README proposal
-In the existing “The apps” list, propose one compact line rather than recreating the section deliberately removed earlier:
-
-- **Web Gateway (optional)** — a Docker-hosted browser remote for phones, tablets and computers, sharing one HBus connection to the hub. [Gateway guide](web-gateway/README.md) · [Community container deployment](https://github.com/DonPablo1010/melodious-web-gateway) (original gateway contributor: [@DonPablo1010](https://github.com/DonPablo1010)).
-
-Only submit after the deployment URL exists and the image has been tested. No change to application code.
