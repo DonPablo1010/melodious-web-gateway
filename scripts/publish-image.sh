@@ -2,15 +2,17 @@
 # Publish the images tested by the build job.
 #
 # 1. edge: stop if edge already has this upstream commit and base digest.
-#    stable: stop if the version tag exists (checked again before tagging).
+#    stable: stop if X.Y.Z already has this upstream commit and base digest;
+#    fail if it was built from another upstream commit. A rebuild on a newer
+#    base image moves X.Y.Z (checked again before tagging).
 # 2. Build linux/amd64 + linux/arm64 from the test builds' cache, with SLSA
 #    provenance (mode=max) and an SPDX SBOM, and push the index by digest.
 # 3. Check the pushed index: both platforms, one attestation manifest with
 #    provenance and SBOM per platform, and per platform the same filesystem
 #    layers, labels and runtime config as the tested gateway-check:<arch>.
 # 4. Only then tag it: the unique build tag plus edge, or the stable version
-#    X.Y.Z-rN plus the floating tags it is the highest for (X.Y.Z, X.Y,
-#    latest; see scripts/stable-tags.py).
+#    X.Y.Z plus the floating tags it is the highest for (X.Y, latest; see
+#    scripts/stable-tags.py).
 #
 # Nothing else is tagged: platform and attestation manifests are reachable only
 # through the index and appear as untagged versions in GHCR. They are part of
@@ -32,14 +34,15 @@ platform_digest() {
 }
 runtime_config() { jq -cS '{Entrypoint, Cmd, User, Env, WorkingDir, ExposedPorts, Labels}'; }
 
-stable_tag_absent() {
-  # Never reuse a stable tag. A failed lookup other than a missing manifest is
-  # a hard error, not permission to overwrite.
-  local out
-  if out=$(docker manifest inspect "$IMAGE:$VERSION" 2>&1); then
-    fail "Stable tag $VERSION already exists"
-  elif ! grep -Eqi 'manifest unknown|no such manifest' <<< "$out"; then
-    echo "$out"; exit 1
+# Index digest of IMAGE:<tag>, or "absent". A failed lookup other than a
+# missing manifest is a hard error, not permission to set the tag.
+tag_digest() {
+  if raw "$IMAGE:$1" > "$work/tag.raw" 2> "$work/tag.err"; then
+    sha256sum < "$work/tag.raw" | awk '{print "sha256:" $1}'
+  elif grep -Eqi 'not found|manifest unknown' "$work/tag.err"; then
+    echo absent
+  else
+    cat "$work/tag.err" >&2; return 1
   fi
 }
 
@@ -60,9 +63,25 @@ if [[ "$CHANNEL" == edge ]]; then
     cat "$work/edge.err"; exit 1
   fi
 else
-  [[ "${VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$ ]] || fail "Stable needs VERSION=X.Y.Z-rN, got '${VERSION:-}'"
-  [[ "${VERSION%-r*}" == "${UPSTREAM_VERSION:-}" ]] || fail "VERSION $VERSION does not match upstream ${UPSTREAM_VERSION:-}"
-  stable_tag_absent
+  [[ "${VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Stable needs VERSION=X.Y.Z, got '${VERSION:-}'"
+  [[ "$VERSION" == "${UPSTREAM_VERSION:-}" ]] || fail "VERSION $VERSION does not match upstream ${UPSTREAM_VERSION:-}"
+  stable_before=$(tag_digest "$VERSION")
+  if [[ "$stable_before" != absent ]]; then
+    d=$(platform_digest amd64 < "$work/tag.raw")
+    [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "$VERSION has no single linux/amd64 manifest"
+    old=$(docker buildx imagetools inspect "$IMAGE@$d" --format '{{json .Image}}' |
+      jq -r '[.config.Labels["org.opencontainers.image.revision"], .config.Labels["io.melodious.base"]] | join(" ")')
+    [[ "${old%% *}" == "$SHA" ]] || fail "$VERSION was built from upstream ${old%% *}, not $SHA; upstream tag v$VERSION moved?"
+    if [[ "$old" == "$SHA $BASE" ]]; then
+      echo "$VERSION already matches upstream and base digest; nothing published."
+      echo "published=false" >> "${GITHUB_OUTPUT:-/dev/null}"
+      exit 0
+    fi
+    # A rebuild on a newer base image: X.Y.Z moves, the old index keeps its
+    # unique build tag. The follow-up job names it in the GitHub release.
+    echo "Rebuilding $VERSION on a newer base image; it currently points to $stable_before."
+    echo "previous_digest=$stable_before" >> "${GITHUB_OUTPUT:-/dev/null}"
+  fi
 fi
 
 unique="sha-${SHA:0:12}-base-${BASE##*sha256:}"
@@ -99,7 +118,8 @@ done
 
 tags=("$IMAGE:$unique")
 if [[ "$CHANNEL" == stable ]]; then
-  stable_tag_absent
+  # Nobody else may have set or moved X.Y.Z since the check above.
+  [[ "$(tag_digest "$VERSION")" == "$stable_before" ]] || fail "$VERSION changed during this run; publish nothing in parallel"
   tags+=("$IMAGE:$VERSION")
   for t in $(python3 "$here/stable-tags.py" floating "$VERSION"); do tags+=("$IMAGE:$t"); done
 else

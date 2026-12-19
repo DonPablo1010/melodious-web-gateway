@@ -12,28 +12,29 @@ LEGACY = ['0.1.0', '0.1.0-test.1', '0.1.0-test.2', 'latest', 'edge', 'sha-248cf9
 
 class StableTagsTest(unittest.TestCase):
     def test_first_release_ignores_legacy_tags(self):
-        self.assertEqual(st.next_revision('2.6.0', LEGACY), '2.6.0-r1')
-        self.assertEqual(st.floating('2.6.0-r1', LEGACY), ['2.6.0', '2.6', 'latest'])
+        self.assertEqual(st.releases(LEGACY), [])
+        self.assertEqual(st.floating('2.6.0', LEGACY), ['2.6', 'latest'])
 
-    def test_rebuild_gets_next_revision(self):
-        tags = LEGACY + ['2.6.0-r1', '2.6.0-r2', '2.6.1-r1']
-        self.assertEqual(st.next_revision('2.6.0', tags), '2.6.0-r3')
-        self.assertEqual(st.next_revision('2.6.1', tags), '2.6.1-r2')
+    def test_rebuild_keeps_the_floating_tags_it_had(self):
+        self.assertEqual(st.floating('2.6.0', LEGACY + ['2.6.0', '2.6']), ['2.6', 'latest'])
 
     def test_older_line_does_not_move_newer_floating_tags(self):
-        tags = ['2.6.0-r1', '2.7.0-r1']
-        self.assertEqual(st.floating('2.6.0-r2', tags), ['2.6.0', '2.6'])
-        self.assertEqual(st.floating('2.6.1-r1', tags + ['2.6.1-r1']), ['2.6.1', '2.6'])
-        self.assertEqual(st.floating('2.7.0-r2', tags), ['2.7.0', '2.7', 'latest'])
+        tags = ['2.6.0', '2.7.0']
+        self.assertEqual(st.floating('2.6.0', tags), ['2.6'])
+        self.assertEqual(st.floating('2.6.1', tags + ['2.6.1']), ['2.6'])
+        self.assertEqual(st.floating('2.7.0', tags), ['2.7', 'latest'])
 
-    def test_older_patch_keeps_only_its_own_tag(self):
-        self.assertEqual(st.floating('2.6.0-r2', ['2.6.0-r1', '2.6.1-r1']), ['2.6.0'])
+    def test_older_patch_takes_no_floating_tag(self):
+        self.assertEqual(st.floating('2.6.0', ['2.6.0', '2.6.1']), [])
+
+    def test_released_versions_sort_numerically(self):
+        self.assertEqual(st.releases(LEGACY + ['2.10.0', '2.6.0', '2', '2.6', '2.6.0-r1']), [(2, 6, 0), (2, 10, 0)])
 
     def test_rejects_bad_input(self):
         with self.assertRaises(SystemExit):
-            st.next_revision('v2.6.0', [])
+            st.floating('v2.6.0', [])
         with self.assertRaises(SystemExit):
-            st.floating('2.6.0', [])
+            st.floating('2.6.0-r1', [])
 
 
 if __name__ == '__main__':
