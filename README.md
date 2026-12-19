@@ -51,17 +51,16 @@ See [Deployment guide](docs/DEPLOYMENT.md) for reverse proxy setup, iPhone Home 
 
 [Container package](https://github.com/users/DonPablo1010/packages/container/package/melodious-web-gateway)
 
-Stable images follow the upstream Melodious releases: an image built from upstream `v2.6.0` is `2.6.0-r1`, a rebuild of the same upstream release (for example on a newer base image) `2.6.0-r2`. Use the image whose version matches the Melodious version on your hub. The deployment example uses `latest`, the newest stable release. For reproducible deployments, pin an `X.Y.Z-rN` tag or a digest. Target platforms: linux/amd64 and linux/arm64. Emulated tests are not equivalent to native ARM hardware validation.
+Stable images carry the version of the upstream Melodious release they are built from: upstream `v2.6.0` becomes `2.6.0`. Use the image whose version matches the Melodious version on your hub. When the same upstream release is rebuilt, for example on a newer base image with security fixes, `2.6.0` moves to the rebuilt image; the upstream code is unchanged. The deployment example uses `latest`, the newest stable release, which moves to each new Melodious release: if your hub stays on an older Melodious version, set `GATEWAY_IMAGE` to the matching version instead (for Melodious 2.5: `0.1.0`). For reproducible deployments, pin a digest; the GitHub release of each version lists it. Target platforms: linux/amd64 and linux/arm64. Emulated tests are not equivalent to native ARM hardware validation.
 
 | Tag | Policy |
 |---|---|
-| `2.6.0-r1`, … | Stable release built from upstream release tag `v2.6.0`; never reused or moved |
-| `2.6.0` | Newest revision for upstream 2.6.0 |
+| `2.6.0`, … | Stable release built from upstream release tag `v2.6.0`; moves only to a rebuild of the same upstream release |
 | `2.6` | Newest stable release of upstream 2.6.x |
 | `latest` | Newest stable release |
 | `edge` | Most recent tested build of upstream `main`, i.e. the next Melodious release in development; may need a hub running that pre-release |
 | `0.1.0`, `0.1.0-test.1`, `0.1.0-test.2` | Earlier releases built from upstream `main` between Melodious 2.5 and 2.6 (the gateway is not part of any 2.5.x release); `0.1.0` was tested with a hub running Melodious 2.5; unchanged |
-| `sha-…-base-…-run-…` | Unique traceable build identifier |
+| `sha-…-base-…-run-…` | Unique traceable build identifier; never moved, also for earlier builds of a rebuilt release |
 
 Every tag points to one multi-platform OCI index. It lists the linux/amd64 and linux/arm64 images and, for each, an attestation manifest with SLSA provenance and an SPDX SBOM. Images published before this was added (`0.1.0`, `latest` at `0.1.0`, and earlier edge builds) have no attestations; `0.1.0-test.1` and `0.1.0-test.2` carry minimal provenance only. GHCR shows those platform and attestation manifests as separate *untagged* versions: they belong to the tagged image and must not be deleted individually. Inspect them with `docker buildx imagetools inspect ghcr.io/donpablo1010/melodious-web-gateway:<tag>` (add `--format '{{json .Provenance}}'` or `'{{json .SBOM}}'`).
 

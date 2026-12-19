@@ -33,6 +33,7 @@ jobs:
       tags: ${{ steps.publish.outputs.tags }}
       version: ${{ steps.source.outputs.version }}
       previous_revision: ${{ steps.publish.outputs.previous_revision }}
+      previous_digest: ${{ steps.publish.outputs.previous_digest }}
     env:
       SOURCE_URL: https://github.com/schlambos/harmony-hub-control
       IMAGE: ghcr.io/donpablo1010/melodious-web-gateway
@@ -67,8 +68,8 @@ jobs:
           if [[ "$CHANNEL" == stable ]]; then
             [[ -n "$upstream_version" ]] ||
               { echo "::error::Stable releases are built from an upstream release tag: set source_ref to vX.Y.Z"; exit 1; }
-            version=$(python3 scripts/stable-tags.py next "$upstream_version")
-            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$ ]]
+            version=$upstream_version
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           fi
           { echo "VERSION=$version"; echo "UPSTREAM_VERSION=$upstream_version"; } >> "$GITHUB_ENV"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -153,6 +154,7 @@ jobs:
       DIGEST: ${{ needs.build.outputs.digest }}
       TAGS: ${{ needs.build.outputs.tags }}
       PREVIOUS: ${{ needs.build.outputs.previous_revision }}
+      PREVIOUS_DIGEST: ${{ needs.build.outputs.previous_digest }}
       VERSION: ${{ needs.build.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -165,7 +167,7 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: GitHub release for the stable version
         if: env.CHANNEL == 'stable' && env.PUBLISHED == 'true'
-        run: python3 scripts/release-followup.py release --version "$VERSION" --digest "$DIGEST" --tags "$TAGS"
+        run: python3 scripts/release-followup.py release --version "$VERSION" --digest "$DIGEST" --tags "$TAGS" --previous-digest "$PREVIOUS_DIGEST"
       - name: Edge notification
         if: env.CHANNEL == 'edge' && env.PUBLISHED == 'true'
         run: python3 scripts/release-followup.py edge --previous "$PREVIOUS" --digest "$DIGEST"
